@@ -143,7 +143,11 @@ def test_references_must_exist_and_categories_must_be_leaf(client, admin_headers
 
 def test_ui_and_security_headers(client):
     response = client.get("/")
-    assert response.status_code == 200 and "Your inventory." in response.text
+    assert response.status_code == 200
+    assert "/static/app.js" in response.text
+    assert "/static/styles.css" in response.text
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/styles.css").status_code == 200
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert "script-src 'self'" in response.headers["Content-Security-Policy"]
     assert client.get("/docs").status_code == 200

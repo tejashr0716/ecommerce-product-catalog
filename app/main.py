@@ -79,7 +79,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.settings = configuration
         application.state.repository = CatalogRepository(database)
         application.state.sse_clients = 0
-        application.state.sse_lock = asyncio.Lock()
         try:
             yield
         finally:
@@ -208,30 +207,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         last_event_id: Annotated[str | None, Header()] = None,
     ):
         saved_cursor = parse_event_id(last_event_id)
-        async with application.state.sse_lock:
-            if application.state.sse_clients >= application.state.settings.sse_max_clients:
-                raise HTTPException(429, "Live-update connection limit reached", headers={"Retry-After": "5"})
-            application.state.sse_clients += 1
+        if application.state.sse_clients >= application.state.settings.sse_max_clients:
+            raise HTTPException(429, "Live-update connection limit reached", headers={"Retry-After": "5"})
+        application.state.sse_clients += 1
 
         async def stream():
-            try:
-                cursor = saved_cursor if saved_cursor is not None else await asyncio.to_thread(repo.event_cursor)
-                yield "retry: 3000\n" + format_event(cursor, "ready", {"cursor": cursor})
-                heartbeat = time.monotonic()
-                while not await request.is_disconnected():
-                    batch = await asyncio.to_thread(repo.events_after, cursor)
-                    for event in batch:
-                        yield format_event(event["id"], event["event_type"], event["payload"])
-                        cursor = event["id"]
-                    if time.monotonic() - heartbeat >= 15:
-                        yield ": keep-alive\n\n"
-                        heartbeat = time.monotonic()
-                    await asyncio.sleep(1)
-            finally:
-                async with application.state.sse_lock:
+            cursor = saved_cursor if saved_cursor is not None else await asyncio.to_thread(repo.event_cursor)
+            yield "retry: 3000\n" + format_event(cursor, "ready", {"cursor": cursor})
+            heartbeat = time.monotonic()
+            while not await request.is_disconnected():
+                batch = await asyncio.to_thread(repo.events_after, cursor)
+                for event in batch:
+                    yield format_event(event["id"], event["event_type"], event["payload"])
+                    cursor = event["id"]
+                if time.monotonic() - heartbeat >= 15:
+                    yield ": keep-alive\n\n"
+                    heartbeat = time.monotonic()
+                await asyncio.sleep(1)
+
+        class InventoryStreamResponse(StreamingResponse):
+            async def __call__(self, scope, receive, send):
+                try:
+                    await super().__call__(scope, receive, send)
+                finally:
                     application.state.sse_clients -= 1
 
-        return StreamingResponse(
+        return InventoryStreamResponse(
             stream(), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
