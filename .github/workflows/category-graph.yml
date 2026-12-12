@@ -1,0 +1,67 @@
+name: C++ category graph
+
+on:
+  push:
+    paths:
+      - 'tools/category_graph/**'
+      - 'scripts/category_graph.py'
+      - 'scripts/seed.py'
+      - 'scripts/setup.py'
+      - 'app/query_builder.py'
+      - 'database/schema.sql'
+      - 'requirements.txt'
+      - '.github/workflows/category-graph.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: graph-ci-only
+          MYSQL_DATABASE: flashmarket_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pgraph-ci-only"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_PASSWORD: graph-ci-only
+      DB_NAME: flashmarket_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and test
+        run: |
+          cmake -S tools/category_graph -B build/category-graph -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build/category-graph --parallel
+          ctest --test-dir build/category-graph --output-on-failure
+      - name: Compare every seeded category against MySQL
+        run: |
+          python -m pip install -r requirements.txt
+          python -m scripts.setup --seed
+          python -m scripts.category_graph verify --engine build/category-graph/category-graph
+      - name: Benchmark identical graphs across worker counts
+        run: |
+          uname -srvmo
+          lscpu | sed -n '1,25p'
+          c++ --version
+          cat build/category-graph/compile_commands.json
+          build/category-graph/category-graph benchmark "$(( $(nproc) < 8 ? $(nproc) : 8 ))" | tee category-graph-benchmark.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: category-graph-linux-benchmark
+          path: |
+            category-graph-benchmark.json
+            build/category-graph/compile_commands.json
